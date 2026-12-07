@@ -1,0 +1,103 @@
+# Pass98 backend load test. Everything runs in Docker; nothing is installed on the PC.
+#
+#   docker compose up -d db                    local Postgres with the Pass98 schema (first run only builds it)
+#   docker compose run --rm seed seed.mjs      create the fake users
+#   docker compose run --rm seed tokens.mjs    write data/tokens.json (one JWT per user)
+#   docker compose run --rm --service-ports k6 run /scripts/smoke.js
+#   docker compose run --rm seed cleanup.mjs   delete the fake users again
+#
+# See README.md. Settings come from .env (copy .env.example).
+name: pass98-loadtest
+
+services:
+  # Local Postgres for testing everything before staging. On its first start (empty volume) it runs
+  # db/*.sql: the full Pass98 schema, then the plan catalog the signup trial needs.
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: pass98_loadtest
+    ports:
+      # The backend on this PC connects at localhost:5436. Loopback only. 5436 stays clear of the
+      # backend's test database (5434) and of a native Postgres on 5432/5433.
+      - "127.0.0.1:5436:5432"
+    volumes:
+      - ./db:/docker-entrypoint-initdb.d:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d pass98_loadtest"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # The backend itself, sized like an AWS t3.medium (2 vCPU, 4 GB) and run under pm2 with WORKERS
+  # processes. Only with --profile local-api:
+  #   $env:WORKERS=2; docker compose --profile local-api up -d --build api
+  # k6 then calls it at http://api:8000/api/v1 (set API_URL to that in .env).
+  api:
+    profiles: ["local-api"]
+    build:
+      context: ../backend
+      dockerfile: ../loadtest/api/Dockerfile
+    # backend/.env gives every other setting the app needs to boot; the lines under environment win
+    # over it and keep this copy on the local database and Redis, with no emails or invoices sent.
+    # Optional so the folder also works on its own (e.g. copied to another machine just to run k6).
+    env_file:
+      - path: ../backend/.env
+        required: false
+    environment:
+      WORKERS: ${WORKERS:-1}
+      NODE_ENV: production
+      PORT: "8000"
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/pass98_loadtest
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET}
+      EMAIL_OUTBOX_ENABLED: "false"
+      TAX_INVOICES_ENABLED: "false"
+      GEOIP_DB_PATH: ""
+    volumes:
+      - ./api/ecosystem.config.cjs:/app/ecosystem.config.cjs:ro
+    cpus: 2
+    mem_limit: 4g
+    ports:
+      - "127.0.0.1:8001:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  redis:
+    profiles: ["local-api"]
+    image: redis:7-alpine
+
+  seed:
+    build: ./seed
+    env_file: .env
+    volumes:
+      - ./data:/data
+      # Amazon's public RDS CA bundle, already kept in the backend repo. Used for staging only.
+      - ../backend/certs:/certs:ro
+
+  k6:
+    image: grafana/k6:latest
+    # A cap, so a run with more users than this PC can hold stops k6 rather than Docker Desktop.
+    mem_limit: ${K6_MEM:-4500m}
+    environment:
+      API_URL: ${API_URL}
+      # Which token file the test reads: data/tokens.json (local) or data/tokens-prod.json.
+      TOKENS_FILE: ${TOKENS_FILE:-/data/tokens.json}
+      K6_WEB_DASHBOARD: "true"
+      # The dashboard must listen on 0.0.0.0 inside the container to be reachable through the port.
+      K6_WEB_DASHBOARD_HOST: "0.0.0.0"
+      K6_WEB_DASHBOARD_EXPORT: /data/report.html
+    ports:
+      # Live dashboard at http://localhost:5665 while a test runs. Loopback only.
+      - "127.0.0.1:5665:5665"
+    volumes:
+      - ./k6:/scripts:ro
+      - ./data:/data
+
+volumes:
+  pgdata:

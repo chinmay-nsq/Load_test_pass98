@@ -1,0 +1,9 @@
+{
+  "name": "pass98-loadtest-seed",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "jsonwebtoken": "^9.0.2",
+    "pg": "^8.13.1"
+  }
+}

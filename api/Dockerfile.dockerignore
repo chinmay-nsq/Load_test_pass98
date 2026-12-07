@@ -1,0 +1,15 @@
+node_modules
+generated
+dist
+.env
+.env.*
+.git
+.github
+.vscode
+temp
+certs
+agent
+monitoring
+Pass98-documentation
+scripts/results
+*.log
