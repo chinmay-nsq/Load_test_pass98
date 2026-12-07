@@ -122,7 +122,15 @@ function pickPage() {
 // Stops the test early if this user keeps seeing failures: three bad page loads in a row.
 let badInARow = 0;
 
+// One student opening one page, then reading it for 5-10 s.
 export default function () {
+    openPage();
+    sleep(5 + Math.random() * 5);
+}
+
+// One page load with no pause, so students.js can drive it at a fixed rate of page views.
+// abortOnStreak: stop the test when this user has 3 failed page loads in a row (off for STRESS=1).
+export function openPage({ abortOnStreak = __ENV.STRESS !== "1" } = {}) {
     const token = tokens[(__VU - 1) % tokens.length];
     const page = pickPage();
     const params = (name) => ({
@@ -147,12 +155,10 @@ export default function () {
         const bad = responses.find((r) => r.status !== 200);
         console.error(`VU ${__VU} ${page.name}: HTTP ${bad.status} on ${bad.request.url.replace(API, "")} ${String(bad.body).slice(0, 120)}`);
         // Off in a stress test (STRESS=1), where failures are the point and stress.js sets its own stop.
-        if (++badInARow >= 3 && __ENV.STRESS !== "1") {
+        if (++badInARow >= 3 && abortOnStreak) {
             exec.test.abort(`Stopping: a user had 3 failed page loads in a row (last: HTTP ${bad.status})`);
         }
     }
-
-    sleep(5 + Math.random() * 5);
 }
 
 // Prints the usual summary and keeps the full numbers in data/ for the report.
