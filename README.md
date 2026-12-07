@@ -2,7 +2,7 @@
 
 Load-testing toolkit and results for the Pass98 backend (`api.pass98.com`). Everything runs in Docker: nothing is installed on the PC except Docker Desktop. This file holds the whole context: how the toolkit works, every test run so far with its results, what was learned, and what is still open.
 
-**Latest status (7 Dec 2026):** the live server (one AWS t3.micro, one pm2 process) handles about **200 to 250 students at once**. Past about 500 it stops answering. On a t3.medium-sized server with 1 worker, the limit rose to about **400** (slow at 700, collapsed at 1,000). A second live stress test after Redis was added (20:38 to 20:50) showed the same limit: fine at 300, failing from 1,000, almost nothing loading from 2,000 up to 5,000.
+**Latest status (7 Dec 2026):** the live server (one AWS t3.micro, one pm2 process) handles about **200 to 250 students at once**. Past about 500 it stops answering. On a t3.medium-sized server with 1 worker, the limit rose to about **400** (slow at 700, collapsed at 1,000). A second live stress test after Redis was added (20:38 to 20:50) showed the same limit. After the upgrade to a t3.xlarge (test 7, 21:03 to 21:15), 1,000 students mostly worked (94% of pages) but 2,000 did not: the backend is still one process using one of the 4 vCPUs.
 
 ## Contents
 
@@ -174,11 +174,28 @@ Compared with test 3 (before Redis): better at 300 students (typical 0.1 s inste
 
 A first attempt at 30,000 simulated users could not start: k6 creates every virtual user before the test begins, and 30,000 filled its 4.4 GB before any traffic was sent. About 5,000 is the most this PC (8 GB for Docker) can hold.
 
+### 7. Live server upgraded to t3.xlarge (21:03 to 21:15 IST)
+
+Server: t3.xlarge (4 vCPU, 16 GB, 1 GB swap), Redis on the box, backend still **one pm2 process in fork mode** started via `npm start`. Same `stress.js` run as test 6; server CPU sampled over SSH every 5 s.
+
+| Students at once | Requests sent/s | Answered OK/s | Typical | 95% within | Failed requests | Pages loaded |
+|---|---|---|---|---|---|---|
+| 300 | 328 | ~328 | 37 ms | 111 ms (worst 180 ms) | 0% | 100% |
+| 1,000 | 496 | ~490 | 4.4 s | 9.2 s (worst 10.2 s) | 1% | 94% |
+| 2,000 | 538 | ~415 | 12.6 s | 20 s (timeout) | 23% | 13% |
+| 3,000 | 706 | ~400 | 17.1 s | 20 s | 43% | 5% |
+| 5,000 | 1,085 | ~390 | 20 s | 20 s | 64% | 1% |
+
+369,996 requests, 31% failed, all 20-second timeouts (115,652), no 5xx. `/ping` answered in 0.57 s right after.
+
+Server CPU through the overloaded steps: about **30% user, 58 to 61% idle**, 3 to 6% steal, up to about 5,400 open connections. One Node process can use one of the 4 vCPUs (25% of the box), so the backend process was saturated while three cores idled. Against test 6: much faster at 300 (37 ms vs 105 ms typical), 1,000 students now mostly fine (94% vs 62% of pages), peak answered rate up from about 335 to about 490 requests a second (+45%). The limit is still one process.
+
 ## What was learned
 
 - **The live server's limit is the server, not the test machine.** On the PC side, connection, TLS and download times stayed near zero, and bandwidth peaked at about 0.6 MB/s. Only the wait for the server's answer grew, and it grew with load.
 - **It fails by going silent.** Past its limit the backend queues requests until clients time out. There are no 5xx errors, so error-rate alerts alone would not show it.
 - **Real students vs test students.** Test students open a page every 5 to 10 s. At about 26 page loads a second (the live server's healthy maximum), real students opening a page every 30 s would be about 800 online at once, and every 60 s about 1,500. These are estimates.
+- **More vCPUs do nothing for one Node process.** On the t3.xlarge the backend saturated at about 490 answered requests a second with 3 of 4 cores idle. Next step: pm2 cluster mode, one process per vCPU, after committing the worker-0 background-jobs change.
 - **Redis did not raise the limit.** The ceiling (about 300 to 450 answered requests a second) was the same before and after; Redis helps only if what it caches was the slow part. Finding the real bottleneck needs server-side numbers during a run: EC2 CPU and burst credits, event-loop delay, database time per request.
 - **A t3.medium has the same 2 vCPUs as a t3.micro.** More pm2 workers help up to the core count (2). The gain comes from using the second core, 4 GB of memory and a higher CPU baseline.
 
