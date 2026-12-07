@@ -2,7 +2,7 @@
 
 Load-testing toolkit and results for the Pass98 backend (`api.pass98.com`). Everything runs in Docker: nothing is installed on the PC except Docker Desktop. This file holds the whole context: how the toolkit works, every test run so far with its results, what was learned, and what is still open.
 
-**Latest status (7 Dec 2026):** the live server (one AWS t3.micro, one pm2 process) handles about **200 to 250 students at once**. Past about 500 it stops answering. On a t3.medium-sized server with 1 worker, the limit rose to about **400** (slow at 700, collapsed at 1,000). The 2-worker run is in progress.
+**Latest status (7 Dec 2026):** the live server (one AWS t3.micro, one pm2 process) handles about **200 to 250 students at once**. Past about 500 it stops answering. On a t3.medium-sized server with 1 worker, the limit rose to about **400** (slow at 700, collapsed at 1,000). A second live stress test after Redis was added (20:38 to 20:50) showed the same limit: fine at 300, failing from 1,000, almost nothing loading from 2,000 up to 5,000.
 
 ## Contents
 
@@ -152,9 +152,25 @@ Backend in Docker limited to 2 CPU and 4 GB, pm2 with 1 worker, local Postgres w
 
 Fine to about 400, slow at 700, collapsed at 1,000; throughput fell once the backlog built. Optimistic compared with AWS: the PC's cores are faster than a t3's, the database is on the same machine, and there are no burst credits.
 
-### 5. Local, 2 workers (20:26 IST, in progress)
+### 5. Local, 2 workers (20:26 to 20:38 IST, stopped)
 
-Same setup with `WORKERS=2`, `STAGES=200,400,700,1000,1500,3000,5000`, `NO_ABORT=1`. Results to be added.
+Same setup with `WORKERS=2`, `STAGES=200,400,700,1000,1500,3000,5000`, `NO_ABORT=1`. Stopped during the 5,000 step to free the PC for test 6, so k6 saved no report. By then the PC itself had run out of local connection ports to the Docker backend ("cannot assign requested address"), so the top step measured the PC, not the backend. To be repeated.
+
+### 6. Live server stress test after adding Redis (20:38 to 20:50 IST)
+
+`stress.js` from this PC, default steps `300,1000,2000,3000,5000` (1 minute ramp, 1 minute hold each), `NO_ABORT=1` so every step ran. Report: `data/report-prod-redis-5k.html` (not in git).
+
+| Students at once | Requests sent/s | Answered OK/s | Typical | 95% within | Failed requests | Pages loaded |
+|---|---|---|---|---|---|---|
+| 300 | 306 | ~306 | 0.1 s | 0.7 s (worst 3.3 s) | 0% | 100% |
+| 1,000 | 405 | ~335 | 6.4 s | 15 s (worst 20 s) | 17% | 62% |
+| 2,000 | 444 | ~260 | 16.8 s | 20 s (timeout) | 41% | 7% |
+| 3,000 | 703 | ~300 | 20 s | 20 s | 57% | 2% |
+| 5,000 | 1,076 | ~280 | 20 s | 20 s | 74% | 2% |
+
+333,365 requests in total, 43% failed. Of the failures, 142,971 were 20-second timeouts, 223 dropped connections and 7 refusals; **no 5xx responses**. `/ping` answered in 0.26 s before the test, 1.4 s right after it, and 0.4 s a minute later. Real students had a very slow or unusable site from about 20:41 to 20:50.
+
+Compared with test 3 (before Redis): better at 300 students (typical 0.1 s instead of 0.5 s), no better from 1,000 up. The server still answers at most about 300 to 450 requests a second, whatever the load, and queues the rest until they time out.
 
 A first attempt at 30,000 simulated users could not start: k6 creates every virtual user before the test begins, and 30,000 filled its 4.4 GB before any traffic was sent. About 5,000 is the most this PC (8 GB for Docker) can hold.
 
@@ -163,6 +179,7 @@ A first attempt at 30,000 simulated users could not start: k6 creates every virt
 - **The live server's limit is the server, not the test machine.** On the PC side, connection, TLS and download times stayed near zero, and bandwidth peaked at about 0.6 MB/s. Only the wait for the server's answer grew, and it grew with load.
 - **It fails by going silent.** Past its limit the backend queues requests until clients time out. There are no 5xx errors, so error-rate alerts alone would not show it.
 - **Real students vs test students.** Test students open a page every 5 to 10 s. At about 26 page loads a second (the live server's healthy maximum), real students opening a page every 30 s would be about 800 online at once, and every 60 s about 1,500. These are estimates.
+- **Redis did not raise the limit.** The ceiling (about 300 to 450 answered requests a second) was the same before and after; Redis helps only if what it caches was the slow part. Finding the real bottleneck needs server-side numbers during a run: EC2 CPU and burst credits, event-loop delay, database time per request.
 - **A t3.medium has the same 2 vCPUs as a t3.micro.** More pm2 workers help up to the core count (2). The gain comes from using the second core, 4 GB of memory and a higher CPU baseline.
 
 ## Running more than one worker or server
@@ -187,7 +204,7 @@ Delete them with `cleanup.mjs` against the production database (same `-e DATABAS
 
 ## Open items
 
-- 2-worker local results (run 5).
+- 2-worker local results (test 5): repeat it, with fewer top steps.
 - Server-side monitoring during a run (EC2 CPU and burst credits, the backend's Prometheus metrics), to show what limits capacity.
 - For targets beyond about 5,000 simulated users: Grafana Cloud k6 or several EC2 load generators in ap-south-1, against a staging copy sized for it.
 - Client report: [Pass98 Load Test Report](https://claude.ai/artifact/Ejb4rAvoWed5PjGuoZYAm5) (runs 1 and 2).
